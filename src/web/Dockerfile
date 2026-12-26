@@ -1,4 +1,4 @@
-FROM node:24-slim AS panel
+FROM node:26-slim AS panel
 WORKDIR /src
 COPY panel/package.json panel/package-lock.json ./
 RUN npm ci
