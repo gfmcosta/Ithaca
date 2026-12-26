@@ -10,7 +10,7 @@ WORKDIR /src
 COPY web/ .
 RUN dotnet publish -c Release -o /out
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0
+FROM mcr.microsoft.com/dotnet/aspnet:11.0
 RUN install -d -o 1655 -g 1654 -m 2750 /run/ithaca
 WORKDIR /app
 COPY --from=build /out .
