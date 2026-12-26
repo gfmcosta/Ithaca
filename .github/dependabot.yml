@@ -15,9 +15,14 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   # Base images of the two services
+    # Base images of the two services
   - package-ecosystem: docker
     directories:
       - /src/executor
       - /src/web
     schedule:
       interval: weekly
+    ignore:
+      # Major versions need changes in the code too, so they are done by hand
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
