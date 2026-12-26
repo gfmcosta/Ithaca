@@ -1,0 +1,161 @@
+@if (api.user() === null) {
+  <main class="entry">
+    <app-sky /><div class="voyager"><app-ship kind="moored" color="#d8573f" /></div><app-waves />
+    <app-theme />
+    <div class="welcome">
+      <h1>Ithaca</h1>
+      <p>Nothing enters this harbour without your permission.</p>
+      @if (loginError) { <p class="error" role="alert">Sign-in refused: this GitHub account has no access, or the request expired.</p> }
+      @if (api.offline(); as o) { <p class="error" role="alert">{{ o }}</p> }
+      <a class="primary btn" href="/auth/login">Sign in with GitHub</a>
+    </div>
+  </main>
+} @else if (api.user()) {
+  <div class="scene">
+    <app-sky />
+    <header class="top"><h1>Ithaca</h1><span class="user">{{ api.user() }}</span><button type="button" class="quiet" (click)="api.logout()">Sign out</button><app-theme /><button type="button" class="round" aria-label="Add repositories" (click)="adding.set(true)">Add<span class="wide"> repositories</span></button></header>
+    @if (api.state()) {
+      <div class="fleet" role="group" aria-label="Harbour">
+        @for (s of fleet(); track s.key) {
+          <button type="button" [class]="'mooring ' + s.kind" [class.full]="s.full" (click)="sail(s)" [title]="s.app.fullName">
+            <app-ship [kind]="s.kind" [color]="s.color" [style.width.rem]="6.25 * s.size" [style.margin-bottom.px]="-s.sink - 14" [style.--late]="$index" />
+            <span class="plate"><b>{{ s.name }}</b><span>{{ s.note }}</span></span></button>
+        } @empty { <p class="calm">The harbour is empty.</p> }
+      </div>
+    }
+    <app-waves />
+  </div>
+  <main>
+    @if (api.offline(); as o) { <p class="banner bad" role="alert">{{ o }}</p> }
+    @if (notice(); as n) { <p class="banner" [class.bad]="n.bad" role="status">{{ n.text }} <button type="button" class="quiet" (click)="notice.set(null)">Dismiss</button></p> }
+
+    @if (api.state(); as s) {
+      @if (api.pending().length) {
+        <section aria-labelledby="t-requests">
+          <h2 id="t-requests" [class.hidden]="api.pending().length === 1">{{ api.pending().length }} {{ api.pending().length === 1 ? 'app asks' : 'apps ask' }} to enter</h2>
+          @for (d of api.pending(); track d.id) {
+            <article class="request" tabindex="-1" [id]="'req-' + d.appId">
+              <div class="who">
+                <h3>@if (api.pending().length > 1) { <input type="checkbox" [disabled]="!!needsDockerfile(d)" [attr.aria-label]="'Select ' + d.fullName" [checked]="picked().has(d.id)" (change)="pick(d.id)"> }{{ d.fullName }} asks to enter</h3>
+                <p>{{ title(d.message) }}</p>
+                <p class="note">{{ d.author }}, branch {{ d.branch }}, commit {{ short(d.sha) }}, {{ d.createdAt | date: "d MMM 'at' HH:mm" }}</p>
+                @if (goesTo(d); as g) { <p class="note">Goes live at {{ g }}</p> }
+              </div>
+              <div class="cargo">
+                @if (needsDockerfile(d)) { <p><strong>No Dockerfile.</strong> Ithaca can look at the project and write one for you to check.</p> }
+                @else if (appOf(d)?.savedDockerfile && !d.baseSha) { <p><strong>First deploy.</strong> It uses the Dockerfile saved in Ithaca.</p> }
+                @else if (!d.baseSha) { <p><strong>First deploy.</strong> There is no earlier version to compare with, so read the <a [href]="dockerfile(d)" target="_blank" rel="noopener noreferrer">Dockerfile</a> first.</p> }
+                @else {
+                  <ul>@for (f of files(d).slice(0, 4); track f.name) { <li [class.risk]="isRisky(f.name)"><span>{{ f.name }}</span> <span class="count">+{{ f.additions }} −{{ f.deletions }}</span>@if (isRisky(f.name)) {<span>, runs in the build</span>}</li> } @empty { <li>No files changed.</li> }
+                    @if (d.files.length > 4) { <li>and {{ d.files.length - 4 }} more {{ d.files.length === 5 ? 'file' : 'files' }}</li> }</ul>
+                }
+                <a [href]="link(d)" target="_blank" rel="noopener noreferrer">{{ d.baseSha ? 'Read the changes on GitHub' : 'View the commit on GitHub' }}</a>
+              </div>
+              <div class="actions">@if (needsDockerfile(d); as n) { <button type="button" class="primary" (click)="docker.set(n)">Create Dockerfile</button> } @else { <button type="button" class="primary" [attr.aria-label]="'Let ' + d.fullName + ' in'" (click)="approve([d])">Let it in</button> }<button type="button" [attr.aria-label]="'Turn ' + d.fullName + ' away'" (click)="reject(d)">Turn away</button></div>
+            </article>
+          }
+          @if (chosen().length > 1) { <p class="together"><button type="button" class="primary" (click)="approve(chosen())">Let the {{ chosen().length }} selected in</button></p> }
+        </section>
+      }
+
+      @if (api.running().length) {
+        <section aria-labelledby="t-progress">
+          <h2 id="t-progress">Docking now</h2>
+          <ul class="progress">@for (d of api.running(); track d.id) {
+            <li [id]="'req-' + d.appId" tabindex="-1"><div><h3>{{ d.fullName }}</h3><span class="note">commit {{ short(d.sha) }}</span></div>
+              <ol>@for (p of steps; track p) { <li [class.done]="stepDone(d, p)" [attr.aria-current]="d.status === p ? 'step' : null">{{ label[p] }}</li> }</ol>
+              <button type="button" class="round" (click)="log.set({ title: d.fullName + ' ' + short(d.sha), path: '/api/deployments/' + d.id + '/log' })">View log</button></li>
+          }</ul>
+        </section>
+      }
+
+      <section class="gauges" aria-label="Server">
+        @if (cpu(); as c) {
+          <div>
+            <p class="gauge"><strong>{{ c.now }}%</strong> CPU, last hour{{ c.minutes > 1 ? ', peak ' + c.peak + '%' : '' }}</p>
+            <svg class="cpu" viewBox="0 0 580 120" preserveAspectRatio="none" role="img" [attr.aria-label]="'CPU of the server in the last hour. Now ' + c.now + '%, peak ' + c.peak + '%.'"><path class="grid" d="M0 119.5H580M0 80H580M0 40H580" /><path class="area" [attr.d]="c.fill" /><path class="line" [attr.d]="c.line" /></svg>
+          </div>
+        }
+        @if (memory(); as m) {
+          <div>
+            <p class="gauge"><strong>{{ m.used }}</strong> memory in use of {{ m.total }}</p>
+            <div class="hold" aria-hidden="true"><i class="system" [style.width.%]="m.system">system</i>@for (a of m.apps; track a.app.id) { <i [style.width.%]="a.share" [style.background-color]="a.color"></i> }@if (m.rest) { <i class="rest" [style.width.%]="m.rest"></i> }@if (m.next) { <i class="next" [style.width.%]="m.next"></i> }</div>
+            <ul class="legend">@for (a of m.apps; track a.app.id) { <li><i [style.background-color]="a.color"></i>{{ a.name }} {{ a.mb }} MB</li> }@if (m.others > 0) { <li><i class="rest"></i>{{ m.others }} more</li> }@if (m.nextMb) { <li><i class="next"></i>{{ m.coming.length === 1 ? name(m.coming[0]) : m.coming.length + ' apps' }}, up to {{ m.nextMb }} MB if you let {{ m.coming.length === 1 ? 'it' : 'them' }} in</li> }</ul>
+            @if (m.room) { <p class="error">There may not be enough free memory for what is waiting.</p> }
+            @else if (m.over) { <p class="note">The limits of all apps add up to {{ size(m.limits) }}, more than the server has. They only clash if every app fills up at once.</p> }
+          </div>
+        }
+      </section>
+
+      <section aria-labelledby="t-apps">
+        <div class="head"><h2 id="t-apps">In the harbour</h2>
+          @if (s.apps.length > 5) { <input type="search" class="filter" aria-label="Filter apps" placeholder="Filter apps" [value]="q()" (input)="q.set($any($event.target).value)"> }
+          @if (s.apps.length) { <button type="button" class="link" (click)="audit.set(true)">Log of all apps</button> }</div>
+        @if (!s.apps.length) { <p>Choose the repositories you want to deploy. Adding them runs nothing: each one waits here until you let it in.</p><p class="start"><button type="button" class="primary" (click)="adding.set(true)">Add repositories</button></p> }
+        @else {
+          <table class="apps">
+            <thead><tr>
+              <th [attr.aria-sort]="sort() === 'name' ? 'ascending' : null"><button type="button" (click)="sort.set('name')">App</button></th>
+              <th class="chart" [attr.aria-sort]="sort() === 'cpu' ? 'descending' : null"><button type="button" (click)="sort.set('cpu')">CPU, last hour</button></th>
+              <th [attr.aria-sort]="sort() === 'memory' ? 'descending' : null"><button type="button" (click)="sort.set('memory')">Memory</button></th>
+              <th [attr.aria-sort]="sort() === 'event' ? 'descending' : null"><button type="button" (click)="sort.set('event')">Last event</button></th><th><span class="hidden">Details</span></th></tr></thead>
+            @for (a of apps(); track a.id) {
+              @let u = use(a); @let e = a.lastEvent; @let up = open() === a.id;
+              <tbody>
+                <tr [class.unfolded]="up">
+                  <th scope="row"><strong class="name"><span class="owner">{{ owner(a) }}/</span>{{ name(a) }}</strong>
+                    @if (a.publicDomain; as p) { <a [href]="'https://' + p" target="_blank" rel="noopener noreferrer">{{ p }}</a> } @else { <span class="note">{{ wanted(a) && a.state === 'none' ? 'will be ' + wanted(a) : 'private' }}</span> }
+                    @if (wanted(a) && a.state !== 'none' && wanted(a) !== a.publicDomain) { <small>not live yet: {{ wanted(a) }}</small> }</th>
+                  <td class="chart">@if (sparks().get(a.id); as p) { <div class="use"><svg viewBox="0 0 160 36" preserveAspectRatio="none" aria-hidden="true"><path [attr.d]="p.fill" [style.fill]="colors().get(a.id)" opacity=".22" /><path [attr.d]="p.line" fill="none" [style.stroke]="colors().get(a.id)" stroke-width="2.5" vector-effect="non-scaling-stroke" /></svg><span>{{ u!.cpuNow < 10 ? u!.cpuNow : (u!.cpuNow | number: '1.0-0') }}%</span></div> } @else { <span class="note">no activity</span> }</td>
+                  <td class="memory">@if (a.state === 'running') { <div class="bar"><i [class.tight]="fill(a) >= .9" [style.width.%]="fill(a) * 100" [style.background-color]="fill(a) >= .9 ? null : colors().get(a.id)"></i></div>{{ memoryText(a) }}@if (fill(a) >= .9) {<span class="warn">, nearly full</span>} } @else { <strong [class.error]="a.state === 'restarting'">{{ stateText(a) }}</strong> }</td>
+                  <td class="event">@if (e) { <strong [class.error]="!e.ok">{{ eventText(e) }}@if (day(e.at) === 'Today') { at {{ e.at | date: 'HH:mm' }} } @else { on {{ e.at | date: 'd MMM' }} }</strong><span class="clip">{{ eventNote(e) }}</span> }@if (a.checkError) { <small class="error">{{ a.checkError }}</small> }</td>
+                  <td class="more"><button type="button" class="fold" [id]="'app-' + a.id" [attr.aria-expanded]="up" [attr.aria-label]="'Details and log of ' + a.fullName" (click)="toggle(a.id)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9L12 16L19 9" /></svg></button></td></tr>
+                @if (up) {
+                  <tr class="detail"><td colspan="5"><div class="sheet">
+                    <dl>
+                      <div><dt>Version</dt><dd>{{ a.currentSha ? short(a.currentSha) : 'none' }}</dd></div>
+                      @if (u?.up) { <div><dt>Up for</dt><dd>{{ u!.up }}</dd></div> }
+                      <div><dt>Branch</dt><dd>{{ a.branch }}@if (a.checkedAt) {<span class="note">, checked at {{ a.checkedAt | date: 'HH:mm' }}</span>}</dd></div>
+                      <div><dt>Address for the proxy</dt><dd><span class="copy">{{ a.slug }}</span>:<span class="copy">{{ a.runningPort ?? a.port }}</span></dd></div>
+                      @if (a.dataPath) { <div><dt>Keeps data in</dt><dd>{{ a.dataPath }}</dd></div> }
+                      @if (a.env.length) { <div><dt>Variables</dt><dd>{{ a.env.length }}</dd></div> }
+                      @if (a.savedDockerfile) { <div><dt>Dockerfile</dt><dd>saved in Ithaca</dd></div> }
+                    </dl>
+                    @if (events(); as ev) { @if (ev.id === a.id) {
+                      @if (ev.error) { <p class="error" role="alert">{{ ev.error }}</p> }
+                      <ul class="events">@for (x of ev.all ? ev.list : ev.list.slice(0, 5); track $index) {
+                        <li [class.failed]="!x.ok"><span class="when">{{ day(x.at) || (x.at | date: 'd MMM') }}, {{ x.at | date: 'HH:mm' }}</span><strong>{{ eventText(x) }}</strong>
+                          <span class="what">@if (x.sha) { commit {{ short(x.sha) }}@if (x.message) {, {{ x.message }}}@if (x.author) {, by {{ x.author }}} } @else { {{ x.detail ? x.detail + ', by ' + x.who : 'by ' + x.who }} }@if (x.sha && x.detail) { <small class="error">{{ x.detail }}</small> }</span>
+                          @if (x.deploymentId && ['deploy finished', 'deploy failed', 'deploy rejected'].includes(x.action) && deployment(x.deploymentId); as d) { <span class="again">@if (d.status !== 'rejected') { <button type="button" class="link" (click)="log.set({ title: d.fullName + ' ' + short(d.sha), path: '/api/deployments/' + d.id + '/log' })">Build log</button> }<button type="button" class="link" (click)="repeat(d)">Deploy again</button></span> }</li>
+                      } @empty { @if (!ev.error) { <li>Nothing yet.</li> } }</ul>
+                      @if (!ev.all && ev.list.length > 5) { <button type="button" class="link" (click)="showAll()">Show {{ ev.list.length - 5 }} older</button> }
+                    } }
+                    <div class="tools">
+                      <button type="button" class="round" (click)="settings.set(a)">Settings</button>
+                      <button type="button" class="round" (click)="docker.set(a)">Dockerfile</button>
+                      @if (a.state !== 'none') { <button type="button" class="round" (click)="log.set({ title: 'Output of ' + a.fullName, path: '/api/apps/' + a.id + '/logs' })">App output</button> }
+                      <button type="button" class="round" (click)="check(a)">Check for commits</button>
+                      @if (a.state === 'running' && wanted(a) && wanted(a) !== a.publicDomain) { <button type="button" class="round" (click)="publish(a)">Publish at {{ wanted(a) }}</button> }
+                      @if (a.publicDomain) { <button type="button" class="round" (click)="unpublish(a)">Take offline</button> }
+                      @if (a.state === 'running' || a.state === 'restarting') { <button type="button" class="round" (click)="stop(a)">Stop</button> }
+                      @if (a.state === 'exited') { <button type="button" class="round" (click)="startApp(a)">Start</button> }
+                      <button type="button" class="round remove" (click)="removeApp(a)">Remove</button>
+                    </div>
+                  </div></td></tr>
+                }
+              </tbody>
+            } @empty { <tbody><tr><td colspan="5">No app matches “{{ q() }}”.</td></tr></tbody> }
+          </table>
+          @if (!api.pending().length) { <p class="note waiting">Nothing is waiting. A push to one of these repositories shows up here in about two minutes.</p> }
+        }
+      </section>
+    } @else if (!api.offline()) { <p class="note" role="status">Reading the state of the server…</p> }
+    <p class="note version">Ithaca {{ version }}</p>
+  </main>
+  @if (ask(); as a) { <app-code [title]="a.title" [intro]="a.intro ?? ''" [action]="a.action" [targets]="a.targets" [danger]="!!a.danger" [askData]="!!a.askData" [needsCode]="!a.noCode" [run]="a.run" (closed)="ask.set(null)" /> }
+  @if (adding()) { <app-repos (closed)="adding.set(false)" /> }
+  @if (audit()) { <app-audit (closed)="audit.set(false)" /> }
+  @if (settings(); as a) { <app-settings [app]="a" [max]="api.state()!.maxMemoryMb" [base]="api.state()!.baseDomain" (closed)="settings.set(null)" /> }
+  @if (docker(); as a) { <app-dockerfile [app]="a" [latest]="newest(a)" (closed)="docker.set(null)" /> }
+  @if (log(); as l) { <app-log [title]="l.title" [path]="l.path" (closed)="log.set(null)" /> }
+}

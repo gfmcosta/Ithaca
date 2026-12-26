@@ -1,0 +1,62 @@
+name: ithaca
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+
+services:
+  # Controls Docker. Has no ports: it only listens on a socket shared with the panel.
+  executor:
+    <<: *hardened
+    build: ./src/executor
+    user: "1655:1654"
+    group_add: ["${DOCKER_GID}"]
+    mem_limit: 512m
+    environment:
+      HOME: /data
+      DOTNET_EnableDiagnostics: "0"
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID}
+      GITHUB_OWNERS: ${GITHUB_OWNERS}
+      PROXY_CONTAINER: ${PROXY_CONTAINER:-npm}
+      NPM_URL: ${NPM_URL:-http://npm:81}
+      BASE_DOMAIN: ${BASE_DOMAIN:-}
+      BUILD_MEMORY_MB: ${BUILD_MEMORY_MB:-1200}
+      MAX_APP_MEMORY_MB: ${MAX_APP_MEMORY_MB:-512}
+      POLL_SECONDS: ${POLL_SECONDS:-120}
+    secrets: [github_key, totp, env_key, npm_login]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - data:/data
+      - link:/run/ithaca
+    networks: [executor, proxy]
+
+  # Sign-in and pages. Has no access to Docker or to the executor's keys.
+  panel:
+    <<: *hardened
+    build: { context: ./src, dockerfile: web/Dockerfile }
+    user: "1654:1654"
+    mem_limit: 256m
+    depends_on: [executor]
+    # Only this machine reaches the panel unless PANEL_BIND says otherwise. Docker ports bypass ufw.
+    ports: ["${PANEL_BIND:-127.0.0.1}:${PANEL_PORT:-8090}:8080"]
+    environment:
+      DOTNET_EnableDiagnostics: "0"
+      PUBLIC_URL: ${PUBLIC_URL}
+      ALLOWED_GITHUB_ID: ${ALLOWED_GITHUB_ID}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID}
+    secrets: [github_client_secret]
+    volumes: ["link:/run/ithaca:ro"]
+    networks: [panel]
+
+secrets:
+  github_key: { file: ./secrets/github_key }
+  github_client_secret: { file: ./secrets/github_client_secret }
+  totp: { file: ./secrets/totp }
+  env_key: { file: ./secrets/env_key }
+  npm_login: { file: ./secrets/npm_login }
+# External, so that "docker compose down -v" never deletes it. install.sh creates it when missing.
+volumes: { data: { external: true, name: ithaca_data }, link: {} }
+networks: { executor: {}, panel: {}, proxy: { external: true, name: "${PROXY_NETWORK:-proxy}" } }
